@@ -20,12 +20,89 @@ rejected(["type":"computer.click"])
 try check(#"{"type":"computer.move","x":{"absolute":340},"y":750}"#,nil)
 try check(#"{"type":"computer.click","x":{"relative":20}}"#,.tap(x:0.5,y:0.5))
 try check(#"{"type":"computer.text","text":"hello"}"#,.typeText("hello"))
-try check(#"{"type":"computer.scroll","dy":-5}"#,.swipe(fromX:0.5,fromY:0.55,toX:0.5,toY:1.0-0.55,duration:0.35))
-for delta in [1.0, 5.0, 100.0, -100.0] {
-    guard case let .swipe(_, start, _, end, _) = try cursor.decode(["type":"computer.scroll","dy":delta]) else { fatalError() }
-    precondition((end > start) == (delta > 0))
-    precondition(abs(abs(end-start) - (abs(delta) == 1 ? 0.08 : abs(delta) == 5 ? 0.10 : 0.32)) < 0.0001)
+for (magnitude, distance) in [(1.0,0.08),(3,0.08),(4,0.25),(8,0.25),(12,0.25),(13,0.64),(1000,0.64)] {
+    for delta in [magnitude,-magnitude] {
+        guard case let .swipe(_, start, _, end, _) = try cursor.decode(["type":"computer.scroll","dy":delta]) else { fatalError() }
+        precondition((end > start) == (delta > 0))
+        precondition(abs(abs(end-start) - distance) < 0.0001 && start+end == 1)
+    }
 }
+rejected(["type":"computer.scroll","dy":0])
+rejected(["type":"computer.scroll","dy":Double.infinity])
+rejected(["type":"computer.scroll","dx":Double.nan])
+let ink: [String:Any] = ["type":"computer.ink","tool":"text1","text":"  Meet at 3.  "]
+precondition(QuickLaunch.clock.pairedTarget == 1 && QuickLaunch.spotify.pairedTarget == 2)
+precondition(QuickLaunch.maps.pairedTarget == 3 && QuickLaunch.routine.pairedTarget == nil)
+for app in QuickLaunch.allCases {
+    let key = app.rawValue.uppercased()
+    let cmd: [String:Any] = ["type":"computer.press","key":key]
+    precondition(QuickLaunch.parse(cmd) == app)
+    precondition(!app.permitted(disabled:true,routineEnabled:true,outside:false,attempted:[]))
+    precondition(!app.permitted(disabled:false,routineEnabled:true,outside:false,attempted:[app]))
+    precondition(app.permitted(disabled:false,routineEnabled:true,outside:false,attempted:[]))
+    precondition(app.permitted(disabled:false,routineEnabled:false,outside:false,attempted:[]) == (app != .routine))
+    precondition(app.permitted(disabled:false,routineEnabled:true,outside:true,attempted:[]) == (app != .routine))
+    precondition(QuickLaunch.parse(["type":"computer.press","key":key,"modifiers":["cmd"]]) == nil)
+    precondition(QuickLaunch.parse(["type":"computer.press","key":key,"character":"x"]) == nil)
+    precondition(QuickLaunch.parse(["type":"computer.text","text":key]) == nil)
+    precondition(QuickLaunch.parse(["type":"computer.ink","key":key,"text":key]) == nil)
+    rejected(cmd)
+}
+precondition(QuickLaunch.parse(["type":"computer.press","key":"f5"]) == nil)
+precondition(QuickLaunch.routineURL.absoluteString == "shortcuts://run-shortcut?name=Skydive%20Alarms")
+print("App link routes, opt-in, foreground, retry and reply isolation passed")
+let answer = SessionNote.ink(ink)!
+precondition(answer.text == "Meet at 3." && answer.kind == .reply)
+precondition(answer.islandText == "Meet at 3.")
+precondition(!SessionNote(.done,"Done")!.needsAlert)
+precondition(SessionNote(.reply,"A longer answer")!.islandText == "A longer …")
+for (name,app) in [("spotify",QuickLaunch.spotify),("clock",.clock),("maps",.maps)] {
+    let token = "[[skydive:\(name)]]"
+    let cmd = ["type":"computer.text","text":token]
+    precondition(QuickLaunch.parse(cmd) == app)
+    precondition(QuickLaunch.parse(["type":"computer.ink","text":token]) == nil)
+    precondition(QuickLaunch.parse(["type":"computer.text","text":name]) == nil)
+    rejected(cmd)
+}
+for invalid in ["[[skydive:routine]]","[[skydive:clock]] trailing","[[skydive:shortcuts://]]"] {
+    let cmd = ["type":"computer.text","text":invalid]
+    precondition(QuickLaunch.parse(cmd) == nil)
+    rejected(cmd)
+}
+rejected(ink)
+for (prefix,kind) in [("[done]",SessionNote.Kind.done),("[help]",.help)] {
+    let result = SessionNote.ink(["type":"computer.ink","tool":"text1","text":prefix+" Test"])
+    precondition(result?.kind == kind && result?.text == "Test")
+}
+precondition(SessionNote.ink(["type":"computer.ink","tool":"text1","text":"[done]"]) == nil)
+precondition(SessionNote.ink(["type":"computer.ink","ink":["tool":"text1","text":"hi"]])?.text == "hi")
+precondition(SessionNote.ink(["type":"computer.ink","tool":"text","text":"hi"])?.text == "hi")
+precondition(SessionNote.ink(["type":"computer.ink","tool":"TEXT1","text":"hi"])?.text == "hi")
+precondition(SessionNote.ink(["type":"computer.text","text":"private","tool":"text1"]) == nil)
+precondition(SessionNote.ink(["type":"computer.ink","text":"private","tool":"pen"]) == nil)
+precondition(SessionNote.label(["type":"computer.label.updated","title":"Looking…"])?.kind == .progress)
+precondition(SessionNote.label(["type":"computer.label.updated","title":"  "]) == nil)
+let long = SessionNote(.reply,String(repeating:"🎤",count:2000))!
+precondition(long.text.utf8.count == 8000 && long.preview.text.utf8.count <= 240 && long.needsAlert)
+precondition(answer.needsAlert && SessionNote(.help,"Help")!.needsAlert)
+let multiline = SessionNote(.reply,"First\nSecond")!
+precondition(multiline.text == "First\nSecond" && multiline.preview.text == "First Second" && multiline.needsAlert)
+precondition(answer.appending(answer) == answer)
+precondition(answer.appending(long).text == answer.text + "\n" + long.text)
+precondition(!SessionNote(.progress,String(repeating:"x",count:500))!.needsAlert)
+var saved = [SavedReply]()
+let oldest = UUID()
+for i in 0...30 {
+    let expired = SavedReply.insert(SavedReply(id:i == 0 ? oldest : UUID(),date:Date(),note:long),into:&saved)
+    precondition(expired == (i == 30 ? [oldest] : []))
+}
+precondition(saved.count == 30)
+let history = try JSONDecoder().decode([SavedReply].self,from:JSONEncoder().encode(saved))
+precondition(history == saved)
+let encoded = try JSONEncoder().encode(long)
+let decoded = try JSONDecoder().decode(SessionNote.self,from:encoded)
+precondition(decoded == long)
+print("Three scroll increments, direction, reply isolation, limits and encoding passed")
 rejected(["type":"computer.click","x":900.0,"y":750.0])
 rejected(["type":"computer.text","text":"hello\n"])
 rejected(["type":"computer.confirm"])
@@ -120,10 +197,120 @@ precondition(!feedback.accepts(arrival:8,kind:"computer.click"))
 feedback.published(at:8.1)
 precondition(!feedback.accepts(arrival:8,kind:"computer.click"))
 precondition(feedback.accepts(arrival:8.2,kind:"computer.click"))
+feedback.began(at:lift,tap:true,target:CGPoint(x:0.9,y:0.5))
+precondition(!feedback.ready(previous:lift-0.1,frame:lift+0.19))
+precondition(feedback.ready(previous:lift-0.1,frame:lift+0.19,switchChanged:true))
+precondition(!feedback.ready(previous:lift-0.1,frame:lift+0.05,switchChanged:true))
+feedback.began(at:lift,vertical:true)
+precondition(feedback.canSample(previous:lift-0.1,frame:lift+0.15))
+precondition(!feedback.ready(previous:lift-0.1,frame:lift+0.15))
+precondition(feedback.ready(previous:lift+0.15,frame:lift+0.3))
+precondition(!feedback.accepts(arrival:20,kind:"computer.click"))
 print("Post-tap frame and stale click rejection passed")
 print("In-flight capture, page settling, queued gesture and fresh navigation checks passed")
 print("Touch delivery and account window checks passed")
 print("Command, handoff and listening screen checks passed")
+var controlWait = ControlWait()
+precondition(controlWait.update(.screen,now:0) == nil)
+precondition(controlWait.update(.screen,now:1.49) == nil)
+precondition(controlWait.update(.touch,now:1.5) == nil)
+precondition(controlWait.update(.touch,now:3) == .touch)
+precondition(controlWait.update(nil,now:3.01) == nil)
+precondition(controlWait.update(.orientation,now:4) == nil)
+precondition(controlWait.update(.orientation,now:5.5) == .orientation)
+precondition(controlWait.update(nil,now:6) == nil)
+print("Brief stalls, distinct control failures and immediate recovery passed")
+var inboxItems = [SavedReply]()
+let replyDir = URL(fileURLWithPath:CommandLine.arguments[1]).appending(path:"Replies")
+let replyFile = replyDir.appending(path:"history.json")
+let storage = ReplyStorage()
+let firstTime = Date(timeIntervalSinceReferenceDate:1000)
+let firstReply = SavedReply(id:UUID(),date:firstTime,note:long)
+for kind in [SessionNote.Kind.done,.help,.reply,.progress] {
+    let note = SessionNote(kind,"Example")!
+    let alerts = kind == .reply || kind == .help
+    precondition(note.needsAlert == alerts)
+    precondition(note.islandPreview(hidden:false).text == "Example")
+    precondition(note.islandPreview(hidden:true).text == (alerts ? "Message" : "Example"))
+}
+precondition(long.islandPreview(hidden:false).text.utf8.count <= 240)
+ReplyPipeline.receive(firstReply,into:&inboxItems,persist:{storage.saveAsync($0,to:replyFile)})
+ReplyPipeline.receive(firstReply,into:&inboxItems,persist:{_ in fatalError("Same ID persisted twice")})
+let repeated = SavedReply(id:UUID(),date:firstTime+2,note:long)
+ReplyPipeline.receive(repeated,into:&inboxItems,persist:{storage.saveAsync($0,to:replyFile)})
+precondition(inboxItems.count == 2 && inboxItems.first?.note.text.utf8.count == 8000)
+for i in 0..<30 {
+    let entry = SavedReply(id:UUID(),date:firstTime+Double(50+i),note:SessionNote(.reply,"Reply \(i)")!)
+    ReplyPipeline.receive(entry,into:&inboxItems,persist:{storage.saveAsync($0,to:replyFile)})
+}
+precondition(inboxItems.count == 30)
+storage.drain()
+let reloaded = try storage.load(from:replyFile)
+precondition(reloaded == inboxItems)
+try storage.clearSync(file:replyFile)
+do { _ = try storage.load(from:replyFile); fatalError("Expected cleared file") } catch CocoaError.fileReadNoSuchFile {}
+// Batch computer.ink lookahead coalescing.
+let batchUpdates: [[String:Any]] = [
+    ["op":"ready","command_id":"c1","command":["type":"computer.ink","tool":"text1","text":"Part 1"]],
+    ["op":"ready","command_id":"c2","command":["type":"computer.ink","tool":"text1","text":"Dup"]],
+    ["op":"ready","command_id":"c3","command":["type":"computer.ink","tool":"text1","text":"Part 2"]],
+    ["op":"ready","command_id":"c4","command":["type":"computer.ink","tool":"text1","text":"[help] Blocked"]],
+    ["op":"ready","command_id":"c5","command":["type":"computer.click","x":100.0,"y":200.0]]
+]
+let seenReceipts: [String:[String:Any]] = ["c2":["command_id":"c2","status":"succeeded"]]
+precondition(ReplyPipeline.nextInkCoalesces(in:batchUpdates,after:0,receipts:seenReceipts,allowed:true))
+precondition(!ReplyPipeline.nextInkCoalesces(in:batchUpdates,after:0,receipts:seenReceipts,allowed:false))
+precondition(!ReplyPipeline.nextInkCoalesces(in:batchUpdates,after:2,receipts:seenReceipts,allowed:true))
+precondition(!ReplyPipeline.nextInkCoalesces(in:batchUpdates,after:3,receipts:seenReceipts,allowed:true))
+// Off-main-actor fast-path classification for pure reply / label messages.
+let pureInkJSON = Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"r1","command":{"type":"computer.ink","tool":"text1","text":"Part A"}},{"op":"ready","command_id":"r2","command":{"type":"computer.ink","tool":"text","text":"Part B"}},{"op":"ready","command_id":"r3","command":{"type":"computer.annotations.clear"}}]}"#.utf8)
+guard case .inkBatch(let fastCmds) = ReplyPipeline.extractFastFeedback(from:pureInkJSON) else { fatalError("Expected fast ink batch") }
+precondition(fastCmds.count == 3 && fastCmds[0].note?.text == "Part A" && fastCmds[1].note?.text == "Part B" && fastCmds[2].isClear)
+precondition(ReplyPipeline.nextInkCommandCoalesces(in:fastCmds,after:0,receipts:[:],allowed:true))
+precondition(!ReplyPipeline.nextInkCommandCoalesces(in:fastCmds,after:1,receipts:[:],allowed:true))
+let mixedJSON = Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"m1","command":{"type":"computer.click","x":100.0,"y":200.0}},{"op":"ready","command_id":"m2","command":{"type":"computer.ink","tool":"text1","text":"Done"}}]}"#.utf8)
+precondition(ReplyPipeline.extractFastFeedback(from:mixedJSON) == nil)
+let labelJSON = Data(#"{"type":"computer.label.updated","title":"Thinking…"}"#.utf8)
+guard case .label(let fastLabel) = ReplyPipeline.extractFastFeedback(from:labelJSON) else { fatalError("Expected fast label") }
+precondition(fastLabel.kind == .progress && fastLabel.text == "Thinking…")
+let blankLabelJSON = Data(#"{"type":"computer.label.updated","title":"   "}"#.utf8)
+precondition(ReplyPipeline.extractFastFeedback(from:blankLabelJSON) == .ignore)
+let safetyJSON = Data(#"{"type":"computer.safety.started"}"#.utf8)
+precondition(ReplyPipeline.extractFastFeedback(from:safetyJSON) == nil)
+// Reply & help protection against annotations.clear, progress labels, stale local hints, and .done suppression.
+let replyNote = SessionNote(.reply,"72 degrees")!
+let doneNote = SessionNote(.done,"Went to home screen")!
+let helpNote = SessionNote(.help,"Unlock iPhone")!
+let progressNote = SessionNote(.progress,"Working…")!
+precondition(!ReplyPipeline.shouldClearNote(replyNote))
+precondition(!ReplyPipeline.shouldClearNote(helpNote))
+precondition(ReplyPipeline.shouldClearNote(progressNote))
+precondition(ReplyPipeline.shouldIgnoreDisplay(incoming:doneNote,current:nil,isLocal:false,sinceLastServerReply:10))
+precondition(ReplyPipeline.shouldIgnoreDisplay(incoming:progressNote,current:replyNote,isLocal:false,sinceLastServerReply:10))
+precondition(ReplyPipeline.shouldIgnoreDisplay(incoming:progressNote,current:helpNote,isLocal:false,sinceLastServerReply:10))
+precondition(ReplyPipeline.shouldIgnoreDisplay(incoming:helpNote,current:replyNote,isLocal:true,sinceLastServerReply:1.5))
+precondition(!ReplyPipeline.shouldIgnoreDisplay(incoming:helpNote,current:replyNote,isLocal:false,sinceLastServerReply:1.5))
+precondition(!ReplyPipeline.shouldIgnoreDisplay(incoming:replyNote,current:helpNote,isLocal:false,sinceLastServerReply:0.5))
+// IslandDispatchState priority preemption, foreground budget conservation, and post-alert hold.
+var dispatch = IslandDispatchState()
+precondition(!dispatch.canPublishWaveform(now:10,feedback:nil,sharingActive:true))
+dispatch.setBackgrounded(true)
+precondition(dispatch.canPublishWaveform(now:10,feedback:nil,sharingActive:true))
+let wavePlan = dispatch.scheduleNonAlert()
+precondition(wavePlan.startLoop && !dispatch.canPublishWaveform(now:10.04,feedback:nil,sharingActive:true))
+let replyPlan = dispatch.enqueueReply(replyNote,hidden:false,now:10.05)
+precondition(replyPlan.preemptNonAlert && replyPlan.startLoop && replyPlan.generation != wavePlan.generation)
+precondition(!dispatch.canPublishWaveform(now:10.06,feedback:replyNote,sharingActive:true))
+precondition(!dispatch.canPublishActionTurn(now:10.06,feedback:replyNote))
+let secondQueued = dispatch.enqueueReply(helpNote,hidden:false,now:10.06)
+precondition(!secondQueued.preemptNonAlert && !secondQueued.startLoop)
+precondition(dispatch.takeNextReply()?.note == helpNote)
+dispatch.didFinishAlert(now:10.08)
+dispatch.finishLoop(generation:replyPlan.generation)
+precondition(!dispatch.canPublishWaveform(now:12.0,feedback:nil,sharingActive:true))
+precondition(dispatch.canPublishWaveform(now:15.0,feedback:nil,sharingActive:true))
+dispatch.finishLoop(generation:wavePlan.generation) // Stale generation is ignored.
+print("Island routing, privacy, repeated answers, async storage, fast-path dispatch and priority scheduling passed")
 SWIFT
-swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -Xlinker -rpath -Xlinker "$tmp" Examples/CellUseDemo/{GlideAccount,AccountUsage,GlideCommands,BrowserLogin}.swift "$tmp/main.swift" -o "$tmp/check"
-"$tmp/check"
+swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -Xlinker -rpath -Xlinker "$tmp" Examples/SharedBrand/SessionNote.swift Examples/CellUseDemo/{GlideAccount,AccountUsage,GlideCommands,BrowserLogin,ReplyPipeline}.swift "$tmp/main.swift" -o "$tmp/check"
+"$tmp/check" "$tmp/reply-store"
